@@ -33,7 +33,7 @@ import Peculiar.Rpc.Core.Client
   )
 import Peculiar.Rpc.Core.Code (Code (..))
 import Peculiar.Rpc.Core.Codec (Codec (..), codecName)
-import Peculiar.Rpc.Core.Frame (Frame (..), Kind (..), decoder, encodeStrict, feed, finish)
+import Peculiar.Rpc.Core.Frame (Frame (..), FrameError (..), Kind (..), allowance, decoder, encodeStrict, feed, finish)
 import Peculiar.Rpc.Core.Status (Status (..), failing)
 import Peculiar.Rpc.Core.Timeout (Timeout (..), timeoutMicros)
 import Peculiar.Rpc.Deadline (Deadlines, within)
@@ -58,6 +58,7 @@ data Call = Call
   , cacheable :: Bool
   , heard :: Metadata -> IO ()
   , trailed :: Metadata -> IO ()
+  , receiveLimit :: Maybe Int
   }
 
 unary :: (Message i, Message o) => Call -> i -> IO o
@@ -71,13 +72,13 @@ unary call input = guarded call case call.protocol of
           Just url -> (outboundOf sent Unary (Whole BS.empty)){method = "GET", path = call.path <> url, headers = filter ((`notElem` ["content-type", "connect-protocol-version", "content-encoding"]) . fst) (outboundOf sent Unary (Whole BS.empty)).headers}
           Nothing -> outboundOf sent Unary (Whole payload)
     exchangeWith call outbound \response -> do
-      raw <- drained response.next
+      raw <- drainedWithin call.receiveLimit response.next
       let trailers = fromHeaders (unaryTrailers response.headers)
       call.heard (fromHeaders (responseHeaders Connect response.headers))
       call.trailed trailers
       body <- case compressionNamed =<< responseEncoding Connect Unary response.headers of
         Nothing -> pure raw
-        Just compression -> decompress compression Nothing raw >>= either (\reason -> failWith (failing Internal reason) trailers) pure
+        Just compression -> decompress compression call.receiveLimit raw >>= either (\reason -> failWith (failing Internal reason) trailers) (bounded call.receiveLimit)
       case unaryOutcome response.status body of
         Left status -> failWith status trailers
         Right bytes -> do
@@ -150,7 +151,7 @@ streamed call shape body receive = exchange call shape body \response -> do
       closing <- newIORef []
       bodied <- newIORef False
       let deliver frame = do
-            payload <- inflated encoding frame
+            payload <- inflated call.receiveLimit encoding frame
             case frame.kind of
               Message -> decodedFor call payload >>= receive
               _ -> modifyIORef' closing (<> [frame{compressed = False, payload}])
@@ -159,9 +160,10 @@ streamed call shape body receive = exchange call shape body \response -> do
             if BS.null chunk
               then either (const (failWith (failing Internal "the response ended inside a message") mempty)) pure (finish state)
               else case feed state chunk of
+                Left (TooLarge _) -> failWith (failing ResourceExhausted "the response is larger than this client accepts") mempty
                 Left failure -> failWith (failing Internal (T.pack (show failure))) mempty
                 Right (frames, state') -> writeIORef bodied True *> mapM_ deliver frames *> go state'
-      go (decoder Nothing)
+      go (decoder call.receiveLimit)
       ends <- readIORef closing
       hadBody <- readIORef bodied
       trailers <- response.trailers
@@ -174,11 +176,11 @@ streamed call shape body receive = exchange call shape body \response -> do
 statusNames :: [BS.ByteString]
 statusNames = ["grpc-status", "grpc-message", "grpc-status-details-bin"]
 
-inflated :: Maybe BS.ByteString -> Frame -> IO BS.ByteString
-inflated encoding frame
+inflated :: Maybe Int -> Maybe BS.ByteString -> Frame -> IO BS.ByteString
+inflated limit encoding frame
   | not frame.compressed = pure frame.payload
   | otherwise = case compressionNamed =<< encoding of
-      Just compression -> decompress compression Nothing frame.payload >>= either (\reason -> failWith (failing Internal reason) mempty) pure
+      Just compression -> decompress compression limit frame.payload >>= either (\reason -> failWith (failing Internal reason) mempty) (bounded limit)
       Nothing -> failWith (failing Internal "the server compressed a message without declaring how") mempty
 
 getQuery :: Call -> BS.ByteString -> Maybe BS.ByteString
@@ -219,6 +221,21 @@ outboundOf call shape body =
             }
     , body
     }
+
+bounded :: Maybe Int -> BS.ByteString -> IO BS.ByteString
+bounded limit bytes = case limit of
+  Just most | BS.length bytes > most -> failWith (failing ResourceExhausted "the response is larger than this client accepts") mempty
+  _ -> pure bytes
+
+drainedWithin :: Maybe Int -> IO BS.ByteString -> IO BS.ByteString
+drainedWithin Nothing next = drained next
+drainedWithin (Just most) next = go 0 []
+ where
+  go size chunks = next >>= step size chunks
+  step size chunks chunk
+    | BS.null chunk = pure (BS.concat (reverse chunks))
+    | size + BS.length chunk > allowance most = failWith (failing ResourceExhausted "the response is larger than this client accepts") mempty
+    | otherwise = go (size + BS.length chunk) (chunk : chunks)
 
 drained :: IO BS.ByteString -> IO BS.ByteString
 drained next = go []

@@ -72,6 +72,7 @@ cases port way =
   , (named "a typed error", withTests 1 (failure port way))
   , (named "gzip both ways", withTests 1 (compressed Rpc.Gzip port way))
   , (named "zstd streams", withTests 1 (compressedStream Rpc.Zstd port way))
+  , (named "a response past the receive limit is refused", withTests 1 (limited port way))
   , (named "a unary handler sees its path and request bytes", withTests 1 (unaryRequest port way))
   , (named "a server stream sees its path and request bytes", withTests 1 (streamRequest port way))
   , (named "a bidi stream has no request bytes", withTests 1 (bidiRequest port way))
@@ -147,6 +148,15 @@ compressedStream compression port way = property do
   reply <- liftIO $ through way port \transport ->
     (remote (optionsFor way){Rpc.compression = Just compression, Rpc.compressAbove = 0} transport).sum \send -> for_ [1 .. 20] \n -> send (defMessage & #n .~ n)
   reply ^. #total === 210
+
+limited :: Int -> Way -> Property
+limited port way = property do
+  let long = T.replicate 20000 "a"
+  outcome <- liftIO $ through way port \transport ->
+    try @RpcError ((remote (optionsFor way){Rpc.compression = Just Rpc.Gzip, Rpc.compressAbove = 0, Rpc.receiveLimit = Just 1000} transport).say (defMessage & #text .~ long))
+  case outcome of
+    Left failed -> failed.status.code === ResourceExhausted
+    Right _ -> evalEither (Left @T.Text "a response past the limit was accepted")
 
 echoed :: Way -> (Rpc.Options -> Rpc.Transport -> IO ()) -> Int -> IO Rpc.Metadata
 echoed way call port = do

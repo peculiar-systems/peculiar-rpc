@@ -54,6 +54,7 @@ data Options = Options
   , httpGet :: Bool
   , codec :: Codec
   , registry :: Registry
+  , receiveLimit :: Maybe Int
   }
 
 newtype ClientInterceptor = ClientInterceptor (forall a. Route -> Options -> (Options -> IO a) -> IO a)
@@ -79,6 +80,7 @@ defaultOptions =
     , httpGet = False
     , codec = Proto
     , registry = wellKnown
+    , receiveLimit = Nothing
     }
 
 class Invoking (kind :: StreamingType) where
@@ -140,6 +142,7 @@ callOf options transport timeout =
     , cacheable = options.httpGet && idempotent @service @method
     , heard = options.onHeaders
     , trailed = options.onTrailers
+    , receiveLimit = options.receiveLimit
     }
  where
   (exchanger, protocol) = case transport of
