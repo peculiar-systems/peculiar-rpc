@@ -125,7 +125,10 @@ test-suite peculiar-rpc-client-test
     main-is:          Main.hs
     build-depends:
         base,
+        bytestring,
         hedgehog,
         peculiar-rpc-client,
         peculiar-rpc-client:echo-proto,
+        peculiar-rpc-core,
+        peculiar-rpc-json,
         proto-lens

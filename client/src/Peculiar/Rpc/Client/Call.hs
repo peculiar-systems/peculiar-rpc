@@ -10,7 +10,7 @@ import Control.Exception (Handler (..), catches, evaluate, throwIO)
 import Control.Monad (unless, (<=<))
 import Data.ByteString qualified as BS
 import Data.Foldable (for_)
-import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.ProtoLens (Message, decodeMessage)
 import Data.Text qualified as T
 import GHC.Clock (getMonotonicTimeNSec)
@@ -84,7 +84,7 @@ unary call input = guarded call case call.protocol of
         Right bytes -> do
           for_ (contentTypeFailure Connect Unary call.codec (lookup "content-type" response.headers)) (`failWith` trailers)
           decodedFor call bytes
-  _ -> single "a unary response" =<< collected call Unary . Whole =<< framed call input
+  _ -> onlyOne "a unary response" call Unary . Whole =<< framed call input
 
 serverStream :: (Message i, Message o) => Call -> i -> (o -> IO ()) -> IO ()
 serverStream call input receive = guarded call do
@@ -93,7 +93,7 @@ serverStream call input receive = guarded call do
 
 clientStream :: (Message i, Message o) => Call -> ((i -> IO ()) -> IO ()) -> IO o
 clientStream call produce =
-  guarded call $ single "a client-streaming response" =<< collected call Streaming (producing call produce)
+  guarded call $ onlyOne "a client-streaming response" call Streaming (producing call produce)
 
 bidiStream :: (Message i, Message o) => Call -> ((i -> IO ()) -> IO ()) -> (o -> IO ()) -> IO ()
 bidiStream call produce = guarded call . streamed call Streaming (producing call produce)
@@ -131,11 +131,14 @@ single what = \case
   [output] -> pure output
   _ -> failWith (failing Unimplemented (what <> " carried no single message")) mempty
 
-collected :: (Message o) => Call -> Shape -> Body -> IO [o]
-collected call shape body = do
+onlyOne :: (Message o) => T.Text -> Call -> Shape -> Body -> IO o
+onlyOne what call shape body = do
   seen <- newIORef []
-  streamed call shape body \output -> modifyIORef' seen (output :)
-  reverse <$> readIORef seen
+  streamed call shape body \output ->
+    readIORef seen >>= \case
+      [] -> writeIORef seen [output]
+      _ -> failWith (failing Unimplemented (what <> " carried no single message")) mempty
+  single what =<< readIORef seen
 
 streamed :: (Message o) => Call -> Shape -> Body -> (o -> IO ()) -> IO ()
 streamed call shape body receive = exchange call shape body \response -> do
@@ -144,7 +147,7 @@ streamed call shape body receive = exchange call shape body \response -> do
       trailersOnly = any ((== "grpc-status") . fst) headers
   call.heard (fromHeaders (responseHeaders call.protocol headers))
   if response.status /= 200
-    then drained response.next >>= \bytes -> failWith (httpFailure response.status bytes) mempty
+    then drainedWithin call.receiveLimit response.next >>= \bytes -> failWith (httpFailure response.status bytes) mempty
     else do
       unless (call.protocol == Grpc && trailersOnly) do
         for_ (contentTypeFailure call.protocol Streaming call.codec (lookup "content-type" headers)) (`failWith` mempty)
@@ -154,7 +157,12 @@ streamed call shape body receive = exchange call shape body \response -> do
             payload <- inflated call.receiveLimit encoding frame
             case frame.kind of
               Message -> decodedFor call payload >>= receive
-              _ -> modifyIORef' closing (<> [frame{compressed = False, payload}])
+              _
+                | call.protocol == Grpc -> failWith (failing Internal "a gRPC response carried a frame that is not a message") mempty
+                | otherwise ->
+                    readIORef closing >>= \case
+                      [] -> writeIORef closing [frame{compressed = False, payload}]
+                      _ -> failWith (failing Internal "the response carried more than one closing frame") mempty
           go state = do
             chunk <- response.next
             if BS.null chunk

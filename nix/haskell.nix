@@ -149,7 +149,10 @@ let
       ];
       testHaskellDepends = [
         base
+        bytestring
         hedgehog
+        peculiar-rpc-core
+        peculiar-rpc-json
         proto-lens
       ];
       license = lib.licenses.mit;
