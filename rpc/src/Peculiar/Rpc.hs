@@ -10,6 +10,7 @@ module Peculiar.Rpc
   , withConnection
   , Address (..)
   , Dialing (..)
+  , Source (..)
   , defaultDialing
   , connect
   , Keepalive (..)
@@ -92,7 +93,7 @@ module Peculiar.Rpc
   , withReflectionFrom
   ) where
 
-import Peculiar.Rpc.Client (Address (..), Connection, Dialing (..), Security (..), connect, defaultDialing, withConnection, withNativeClient)
+import Peculiar.Rpc.Client (Address (..), Connection, Dialing (..), Security (..), Source (..), connect, defaultDialing, withConnection, withNativeClient)
 import Peculiar.Rpc.Client.Http1 (Target, web)
 import Peculiar.Rpc.Compression (Compression (..))
 import Peculiar.Rpc.Context (Context (..))

@@ -8,6 +8,7 @@ module Peculiar.Rpc.Client
   , withConnection
   , Address (..)
   , Dialing (..)
+  , Source (..)
   , defaultDialing
   , connect
   , Keepalive (..)
@@ -58,7 +59,7 @@ module Peculiar.Rpc.Client
 import Data.Text qualified as T
 import Peculiar.Rpc.Calling (Calling, ClientInterceptor (..), Options (..), Transport (..), defaultOptions)
 import Peculiar.Rpc.Client.Http1 (Target, web)
-import Peculiar.Rpc.Client.Http2 (Address (..), Connection, Dialing (..), Security (..), connect, defaultDialing, withConnection)
+import Peculiar.Rpc.Client.Http2 (Address (..), Connection, Dialing (..), Security (..), Source (..), connect, defaultDialing, withConnection)
 import Peculiar.Rpc.Compression (Compression (..))
 import Peculiar.Rpc.Core.Client (Protocol (..))
 import Peculiar.Rpc.Core.Code (codeFromConnectName, codeFromNumber, codeNumber, connectHttpStatus, connectName)

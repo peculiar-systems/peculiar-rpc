@@ -4,6 +4,7 @@ module Peculiar.Rpc.Client.Http2
   ( Security (..)
   , Address (..)
   , Dialing (..)
+  , Source (..)
   , defaultDialing
   , Connection
   , connectionDeadlines
@@ -28,7 +29,7 @@ import Network.HTTP.Types (statusCode)
 import Network.HTTP2.Client qualified as H2
 import Network.Socket qualified as Socket
 import Peculiar.Rpc.Channel (Channel (..), withConfig)
-import Peculiar.Rpc.Client.Dial (Address (..), Security (..), authority, withChannel, withSocket)
+import Peculiar.Rpc.Client.Dial (Address (..), Security (..), Source (..), authority, withChannel, withSocket)
 import Peculiar.Rpc.Client.Exchange (Body (..), Exchange (..), Exchanger (..), Outbound (..), Produced (..), failWith, unavailable)
 import Peculiar.Rpc.Core.Code (Code (..))
 import Peculiar.Rpc.Core.Status (failing)
@@ -45,10 +46,11 @@ data Dialing = Dialing
   , pinging :: Maybe Keepalive
   , pool :: Int
   , http2 :: Http2Settings
+  , source :: Source
   }
 
 defaultDialing :: Dialing
-defaultDialing = Dialing{security = Plaintext, pinging = Nothing, pool = 1, http2 = defaultHttp2}
+defaultDialing = Dialing{security = Plaintext, pinging = Nothing, pool = 1, http2 = defaultHttp2, source = AnyPort}
 
 data Connection = Connection
   { deadlines :: Deadlines
@@ -135,7 +137,7 @@ dial connection index = do
 
 run :: Connection -> Int -> Pending -> IO ()
 run connection index Pending{ready, done, draining, liveness} =
-  withSocket connection.address index \socket ->
+  withSocket connection.dialing.source connection.address index \socket ->
     withChannel connection.dialing.security connection.address socket \channel -> do
       lock <- newMVar ()
       receive <- watching 0 (noticing draining) channel.receive

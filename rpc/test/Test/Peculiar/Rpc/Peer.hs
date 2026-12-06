@@ -1,6 +1,6 @@
 module Test.Peculiar.Rpc.Peer (tests) where
 
-import Control.Exception (bracket)
+import Control.Exception (SomeException, bracket, try)
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
@@ -9,7 +9,8 @@ import Data.ProtoLens (defMessage, encodeMessage)
 import Data.ProtoLens.Labels ()
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import Hedgehog (Group (..), Property, assert, diff, property, withTests, (===))
+import Data.Text.Read qualified as Read
+import Hedgehog (Group (..), Property, annotate, assert, diff, failure, property, withTests, (===))
 import Lens.Family2 ((&), (.~), (^.))
 import Network.Socket qualified as Socket
 import Network.Socket.ByteString qualified as SocketBS
@@ -26,6 +27,7 @@ tests port =
     [ ("unary native gRPC calls see their connection's peer", withTests 1 (nativeUnary port))
     , ("streaming native gRPC calls see their connection's peer", withTests 1 (nativeStream port))
     , ("gRPC-Web over HTTP/1.1 sees exactly the connecting socket", withTests 1 (grpcWebHttp1 port))
+    , ("a client asked for a privileged source port connects from one or not at all", withTests 1 (privileged port))
     ]
 
 whereami :: EchoClient -> IO T.Text
@@ -56,6 +58,18 @@ nativeStream port = property do
       assert ("Just 127.0.0.1:" `T.isPrefixOf` streamed)
       diff streamed (/=) unary
     _ -> length seen === 1
+
+privileged :: Int -> Property
+privileged port = property do
+  outcome <- liftIO $ try @SomeException $ Rpc.connect Rpc.defaultDialing{Rpc.source = Rpc.PrivilegedPort} (Rpc.Tcp "127.0.0.1" port) \connection ->
+    whereami (client Rpc.defaultOptions (Rpc.Http2 connection Rpc.Grpc))
+  case outcome of
+    Left _ -> pure ()
+    Right seen -> do
+      annotate (T.unpack seen)
+      case Read.decimal (T.takeWhileEnd (/= ':') seen) of
+        Right (source, "") -> assert (source < (1024 :: Int))
+        _ -> failure
 
 grpcWebHttp1 :: Int -> Property
 grpcWebHttp1 port = property do

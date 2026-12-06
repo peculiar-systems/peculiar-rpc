@@ -1,16 +1,20 @@
 module Peculiar.Rpc.Client.Dial
   ( Security (..)
   , Address (..)
+  , Source (..)
   , withSocket
   , withChannel
   , authority
   ) where
 
-import Control.Exception (IOException, SomeException, bracketOnError, finally, throwIO, try)
+import Control.Exception (SomeException, bracketOnError, finally, throwIO, try)
 import Control.Monad (unless, void)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
+import Data.Foldable (for_)
 import Data.Text qualified as T
+import Foreign.C.Error (Errno (..), eADDRINUSE, eADDRNOTAVAIL)
+import GHC.IO.Exception (IOException (..))
 import Network.Socket qualified as Socket
 import Network.Socket.BufferPool qualified as Recv
 import Network.Socket.ByteString qualified as SocketBS
@@ -26,8 +30,13 @@ data Address
   = Tcp T.Text Int
   | Unix FilePath
 
-withSocket :: Address -> Int -> (Socket.Socket -> IO a) -> IO a
-withSocket address index use = case address of
+data Source
+  = AnyPort
+  | PrivilegedPort
+  deriving stock (Eq, Show)
+
+withSocket :: Source -> Address -> Int -> (Socket.Socket -> IO a) -> IO a
+withSocket source address index use = case address of
   Unix path -> do
     socket <- bracketOnError (Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol) Socket.close \socket ->
       socket <$ Socket.connect socket (Socket.SockAddrUnix path)
@@ -45,11 +54,31 @@ withSocket address index use = case address of
         Left failure
           | null rest -> throwIO failure
           | otherwise -> attempt rest
-  open candidate =
+  open candidate = case source of
+    AnyPort -> opened candidate Nothing
+    PrivilegedPort -> privileged candidate [1023, 1022 .. 512]
+  privileged candidate = \case
+    [] -> ioError (userError "no privileged source port is free")
+    port : rest ->
+      try @IOException (opened candidate (Just port)) >>= \case
+        Right socket -> pure socket
+        Left failure
+          | taken failure -> privileged candidate rest
+          | otherwise -> throwIO failure
+  opened candidate local =
     bracketOnError (Socket.openSocket candidate) Socket.close \socket -> do
+      for_ local (Socket.bind socket . bound (Socket.addrAddress candidate))
       Socket.connect socket (Socket.addrAddress candidate)
       Socket.setSocketOption socket Socket.NoDelay 1
       pure socket
+
+bound :: Socket.SockAddr -> Socket.PortNumber -> Socket.SockAddr
+bound remote port = case remote of
+  Socket.SockAddrInet6{} -> Socket.SockAddrInet6 port 0 (0, 0, 0, 0) 0
+  _ -> Socket.SockAddrInet port 0
+
+taken :: IOException -> Bool
+taken failure = fmap Errno (ioe_errno failure) `elem` [Just eADDRINUSE, Just eADDRNOTAVAIL]
 
 rotated :: [a] -> [a]
 rotated = \case
