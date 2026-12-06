@@ -6,7 +6,7 @@ module Peculiar.Rpc.Native
   ) where
 
 import Control.Concurrent.Async (cancel, waitCatch, withAsync)
-import Control.Concurrent.STM (TQueue, atomically, isEmptyTQueue, newTQueueIO, readTQueue, writeTQueue)
+import Control.Concurrent.STM (TBQueue, atomically, isEmptyTBQueue, newTBQueueIO, readTBQueue, writeTBQueue)
 import Control.Exception (SomeException, displayException, evaluate, finally, fromException, throwIO, try)
 import Control.Monad (void, when)
 import Data.ByteString qualified as BS
@@ -65,7 +65,7 @@ native natives request aux respond =
 
 answer :: Natives -> Streaming -> Arrival -> Respond -> IO ()
 answer natives run Arrival{codec, path, peer, headers, next} respond = do
-  events <- newTQueueIO
+  events <- newTBQueueIO 8
   initial <- newIORef mempty
   trailed <- newIORef mempty
   final <- newIORef []
@@ -76,13 +76,13 @@ answer natives run Arrival{codec, path, peer, headers, next} respond = do
           , timeout = parseGrpcTimeout =<< lookupHeader "grpc-timeout" headers
           , respondWith = writeIORef initial
           , trailWith = \more -> modifyIORef' trailed (<> more)
-          , flush = atomically (writeTQueue events Flush)
+          , flush = atomically (writeTBQueue events Flush)
           , peer
           , requestPath = path
           , requestCodec = codec
           , requestBytes = Nothing
           }
-      send bytes = framed squeeze bytes >>= atomically . writeTQueue events . Send
+      send bytes = framed squeeze bytes >>= atomically . writeTBQueue events . Send
       handle = do
         outcome <- try @SomeException (run context (fmap unchanged <$> next) send)
         extra <- readIORef trailed
@@ -94,9 +94,9 @@ answer natives run Arrival{codec, path, peer, headers, next} respond = do
                 natives.report failure
                 let message = if natives.reveal then T.pack (displayException failure) else "the handler failed"
                 pure (statusHeaders (failing Unknown message) <> metadataOnly (wireHeaders extra))
-        atomically (writeTQueue events (End closing))
+        atomically (writeTBQueue events (End closing))
   withAsync handle \worker -> do
-    first <- atomically (readTQueue events)
+    first <- atomically (readTBQueue events)
     opening <- readIORef initial
     let top = [(":status", "200"), ("content-type", grpcContentType codec)] <> foldMap announced squeeze <> metadataOnly (wireHeaders opening)
     case first of
@@ -113,16 +113,16 @@ answer natives run Arrival{codec, path, peer, headers, next} respond = do
           []
     void (waitCatch worker)
 
-pump :: TQueue Event -> IORef [Header] -> OutBodyIface -> Event -> IO ()
+pump :: TBQueue Event -> IORef [Header] -> OutBodyIface -> Event -> IO ()
 pump events final iface = go
  where
   go = \case
     Send frame -> do
       iface.outBodyPush frame
-      idle <- atomically (isEmptyTQueue events)
+      idle <- atomically (isEmptyTBQueue events)
       when idle (iface.outBodyPush mempty)
-      atomically (readTQueue events) >>= go
-    Flush -> iface.outBodyFlush *> (atomically (readTQueue events) >>= go)
+      atomically (readTBQueue events) >>= go
+    Flush -> iface.outBodyFlush *> (atomically (readTBQueue events) >>= go)
     End closing -> writeIORef final closing
 
 trailing :: IO [Header] -> TrailersMaker

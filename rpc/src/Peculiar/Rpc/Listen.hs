@@ -9,12 +9,14 @@ module Peculiar.Rpc.Listen
   , made
   ) where
 
-import Control.Concurrent.Async (withAsync)
-import Control.Concurrent.MVar (newMVar, withMVar)
-import Control.Exception (IOException, SomeException, bracket, bracketOnError, finally, try)
-import Control.Monad (unless, void, when)
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (race_, withAsync)
+import Control.Concurrent.MVar (newEmptyMVar, newMVar, readMVar, tryPutMVar, withMVar)
+import Control.Exception (IOException, SomeException, bracket, bracketOnError, finally, onException, try)
+import Control.Monad (void, when)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
+import Data.Foldable (for_)
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.Text qualified as T
 import Network.HTTP2.Server qualified as HTTP2
@@ -26,8 +28,9 @@ import Network.Wai qualified as Wai
 import Network.Wai.Handler.Warp qualified as Warp
 import Network.Wai.Handler.Warp.Internal qualified as Warp
 import Peculiar.Rpc.Channel (Channel (..), withConfig)
+import Peculiar.Rpc.Core.Timeout (timeoutMicros)
 import Peculiar.Rpc.Http2Settings (Http2Settings (..), defaultHttp2, http2Settings)
-import Peculiar.Rpc.Liveness (Policy, heard, newLiveness, supervise, tracking)
+import Peculiar.Rpc.Liveness (Policy (..), heard, newLiveness, supervise, tracking)
 import Peculiar.Rpc.Tls (Secured (..), Tls, secure)
 import System.Directory (removeFile)
 import System.TimeManager qualified as TimeManager
@@ -140,16 +143,19 @@ overHttp2 :: Dispatch -> Socket.Socket -> Socket.SockAddr -> Warp.Transport -> C
 overHttp2 dispatching connection peer transport channel = do
   liveness <- newLiveness
   lock <- newMVar ()
+  gone <- newEmptyMVar
   let send bytes = withMVar lock \_ -> channel.send bytes
+      leaving = void (tryPutMVar gone ())
       receive = do
-        chunk <- channel.receive
-        unless (BS.null chunk) (heard liveness)
+        chunk <- channel.receive `onException` leaving
+        if BS.null chunk then leaving else heard liveness
         pure chunk
       server = Warp.http2server "peculiar-rpc" dispatching.warp dispatching.internal transport peer dispatching.app
       counted request aux respond = tracking liveness (server request aux respond)
+      abandoned = readMVar gone *> for_ dispatching.policy.grace (threadDelay . fromIntegral . timeoutMicros)
   withConfig dispatching.manager connection channel{send, receive} \config ->
     withAsync (supervise dispatching.policy liveness send *> hangUp) \_ ->
-      HTTP2.run (serverConfig dispatching.headerLimit dispatching.http2) config counted
+      race_ abandoned (HTTP2.run (serverConfig dispatching.headerLimit dispatching.http2) config counted)
  where
   hangUp = void (try @IOException (Socket.shutdown connection Socket.ShutdownBoth))
 

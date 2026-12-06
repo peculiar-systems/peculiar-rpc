@@ -237,6 +237,7 @@ test-suite peculiar-rpc-test
         Test.Peculiar.Rpc.Reflection
         Test.Peculiar.Rpc.Rest
         Test.Peculiar.Rpc.Shutdown
+        Test.Peculiar.Rpc.Stalled
         Test.Peculiar.Rpc.Validation
         Test.Peculiar.Rpc.Web
     build-depends:
@@ -262,6 +263,7 @@ test-suite peculiar-rpc-test
         process,
         proto-lens,
         proto-lens-protobuf-types,
+        stm,
         text,
         wai,
         warp

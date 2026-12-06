@@ -16,11 +16,12 @@ import Test.Peculiar.Rpc.Peer qualified as Peer
 import Test.Peculiar.Rpc.Reflection qualified as Reflection
 import Test.Peculiar.Rpc.Rest qualified as Rest
 import Test.Peculiar.Rpc.Shutdown qualified as Shutdown
+import Test.Peculiar.Rpc.Stalled qualified as Stalled
 import Test.Peculiar.Rpc.Validation qualified as Validation
 import Test.Peculiar.Rpc.Web qualified as Web
 
 main :: IO ()
 main = withEcho \port statuses -> do
-  results <- traverse checkSequential [Cel.tests, Web.tests port, Native.tests port, Peer.tests port, Client.tests port, Health.tests port statuses, Reflection.tests port, Shutdown.tests, Lifecycle.tests port, Mount.tests, Middleware.tests]
+  results <- traverse checkSequential [Cel.tests, Web.tests port, Native.tests port, Peer.tests port, Client.tests port, Health.tests port statuses, Reflection.tests port, Shutdown.tests, Stalled.tests, Lifecycle.tests port, Mount.tests, Middleware.tests]
   served <- withLibrary library \libraryPort -> traverse checkSequential [Rest.tests libraryPort, Validation.tests libraryPort]
   unless (and results && and served) exitFailure
