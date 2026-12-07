@@ -45,8 +45,7 @@ released leave = property do
     progress <- Progress <$> newTVarIO 0 <*> newTVarIO False
     serving progress \port -> bracket (connect port) Socket.close \socket -> do
       SocketBS.sendAll socket opening
-      threadDelay 2000000
-      early <- readTVarIO progress.sent
+      early <- settled progress.sent
       threadDelay 2000000
       later <- readTVarIO progress.sent
       leave socket
@@ -58,6 +57,20 @@ released leave = property do
   assert (later * 10 < upto)
   later === early
   done === True
+
+{- | The count once it has stopped moving: unchanged across a whole second,
+read every quarter second, for at most twenty seconds. A loaded machine
+fills the stream's window slowly, so a fixed wait can read the count while
+the handler is still sending into a window that has room.
+-}
+settled :: TVar Int -> IO Int
+settled count = go (80 :: Int) (-1) (0 :: Int)
+ where
+  go left before steady = do
+    threadDelay 250000
+    now <- readTVarIO count
+    let steady' = if now == before then steady + 1 else 0
+    if steady' >= 4 || left <= 0 then pure now else go (left - 1) now steady'
 
 serving :: Progress -> (Int -> IO a) -> IO a
 serving progress use = do
