@@ -30,7 +30,7 @@ Rpc.defaultOptions{Rpc.codec = Rpc.Json, Rpc.registry = Rpc.wellKnown <> Rpc.reg
 
 ## REST from google.api.http
 
-A method with a [`google.api.http`](https://cloud.google.com/endpoints/docs/grpc/transcoding) annotation is served at its path too:
+A method with a [`google.api.http`](https://docs.cloud.google.com/endpoints/docs/grpc/transcoding) annotation is served at its path too:
 
 ```proto
 import "google/api/annotations.proto";
